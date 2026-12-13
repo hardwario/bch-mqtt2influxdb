@@ -8,6 +8,8 @@
 
 A Python bridge between MQTT messaging and InfluxDB v3 time-series database. Subscribe to MQTT topics, process incoming messages, and write data points to InfluxDB.
 
+> **Looking for a single binary?** [sinqtt](https://github.com/hardwario/sinqtt) is a Rust version of this bridge. It reads the same configuration files and runs without Python, as a 5 MB binary for Linux, macOS or Windows, or as a Docker image.
+
 ---
 
 ## Features
