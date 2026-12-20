@@ -33,6 +33,9 @@ class Mqtt2InfluxDB:
 
         # Initialize InfluxDB v3 client
         influxdb_host = f"{config.influxdb.host}:{config.influxdb.port}"
+        if "://" not in influxdb_host:
+            # The client cannot parse "host:port" without a scheme
+            influxdb_host = f"http://{influxdb_host}"
         self._influxdb = InfluxDBClient3(
             host=influxdb_host,
             token=config.influxdb.token,

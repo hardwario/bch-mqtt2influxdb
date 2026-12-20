@@ -29,7 +29,7 @@ mqtt:
 # InfluxDB v3 Configuration (required)
 # ------------------------------------------------------------------------------
 influxdb:
-  # InfluxDB hostname (without protocol)
+  # InfluxDB hostname (http:// is used unless it starts with https://)
   host: ${MQTT2INFLUXDB_INFLUXDB_HOST:localhost}
 
   # InfluxDB port (default: 8181)
