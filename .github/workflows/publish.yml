@@ -13,7 +13,7 @@ jobs:
       id-token: write
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify version matches tag
         run: |
@@ -43,7 +43,9 @@ jobs:
           echo "Version verified: $TAG_VERSION"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false  # A release must not depend on cached files
 
       - name: Build package
         run: uv build
