@@ -132,6 +132,18 @@ class TestCLITestMode:
         assert result.exit_code == 0
 
 
+class TestExampleConfigs:
+    """Tests for the example configuration files."""
+
+    @pytest.mark.parametrize("name", ["config-template.yml", "config-tower.yml"])
+    def test_example_config_is_valid(self, runner, monkeypatch, name):
+        """Test the shipped examples pass validation."""
+        monkeypatch.setenv("MQTT2INFLUXDB_INFLUXDB_TOKEN", "test-token")
+        path = Path(__file__).parent.parent / name
+        result = runner.invoke(main, ["-c", str(path), "-t"])
+        assert result.exit_code == 0, result.output
+
+
 class TestCLIDebugMode:
     """Tests for debug logging mode."""
 

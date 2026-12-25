@@ -33,6 +33,21 @@ class TestJsonpathToVariable:
         result = jsonpath_to_variable("$.payload.data.sensor.value")
         assert result == "JSON__payload_data_sensor_value"
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "$.payload",
+            "$.payload.temp_c",
+            "$.payload._raw_.pm_10",
+            "$.topic[1]",
+            "$.payload.my_list[0].max_value",
+            "$.payload.rows[0][12]",
+        ],
+    )
+    def test_roundtrip(self, path):
+        """Test the conversion back returns the same path."""
+        assert variable_to_jsonpath(jsonpath_to_variable(path)) == path
+
 
 class TestVariableToJsonpath:
     """Tests for variable to JSONPath conversion."""
@@ -145,11 +160,14 @@ class TestParseExpression:
 
     def test_decimal_in_variable(self):
         """Test decimal numbers work when part of variable values."""
-        # Note: Literal decimals like "1.5" don't work directly because
-        # jsonpath_to_variable converts . to _, but decimals work in variable values
         expr = parse_expression("= JSON__payload * 2")
         result = expr.evaluate({"JSON__payload": 1.5})
         assert result == 3.0
+
+    def test_decimal_literal(self):
+        """Test decimal numbers can be written in the expression."""
+        expr = parse_expression("= $.payload * 1.8 + 32.5")
+        assert expr.evaluate({"JSON__payload": 100}) == 212.5
 
     def test_power_operation(self):
         """Test power operation."""

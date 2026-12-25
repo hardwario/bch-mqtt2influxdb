@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from mqtt2influxdb.config import Config
 from mqtt2influxdb.mqtt2influxdb import Mqtt2InfluxDB
@@ -104,6 +105,35 @@ class TestMqtt2InfluxDBInit:
 
         # Check username_pw_set was called
         mock_mqtt.return_value.username_pw_set.assert_called_once_with("user", "pass")
+
+
+class TestMqttTls:
+    """Tests for the MQTT TLS setup."""
+
+    @pytest.mark.parametrize(
+        "options, expected",
+        [
+            ({}, None),
+            ({"cafile": "ca"}, ("ca", None, None)),
+            ({"certfile": "crt", "keyfile": "key"}, (None, "crt", "key")),
+        ],
+    )
+    def test_tls_setup(
+        self, minimal_config_dict, mock_influxdb, mock_mqtt, tmp_path, options, expected
+    ):
+        """Test TLS is on for a CA file and also for a client certificate alone."""
+        for option, name in options.items():
+            (tmp_path / name).touch()
+            minimal_config_dict["mqtt"][option] = str(tmp_path / name)
+
+        Mqtt2InfluxDB(Config.model_validate(minimal_config_dict))
+
+        tls_set = mock_mqtt.return_value.tls_set
+        if expected is None:
+            tls_set.assert_not_called()
+        else:
+            ca, cert, key = (name and str(tmp_path / name) for name in expected)
+            tls_set.assert_called_once_with(ca_certs=ca, certfile=cert, keyfile=key)
 
 
 class TestParseMessage:
@@ -389,6 +419,43 @@ class TestGetTimestamp:
         # Should fall back to now
 
 
+class TestHostileMessages:
+    """Tests that no message can stop the bridge."""
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            b'{"v": 1, "timestamp": 1e300}',
+            b'{"v": 1, "timestamp": Infinity}',
+            b'{"v": Infinity}',
+            b"[" * 200_000,
+            b"1" * 5_000,
+            b"\xff\xfe",
+        ],
+        ids=["big-time", "inf-time", "inf-int", "nesting", "digits", "binary"],
+    )
+    def test_message_does_not_raise(
+        self, minimal_config_dict, mock_influxdb, mock_mqtt, payload
+    ):
+        """Test unusual payloads are handled."""
+        minimal_config_dict["points"][0]["fields"] = {
+            "value": {"value": "$.payload.v", "type": "int"}
+        }
+        bridge = Mqtt2InfluxDB(Config.model_validate(minimal_config_dict))
+        message = MagicMock(topic="test/a/temperature", payload=payload, qos=0)
+
+        bridge._on_mqtt_message(None, None, message)
+
+    def test_unexpected_error_is_logged(self, bridge, caplog):
+        """Test an unexpected error in one point does not leave the callback."""
+        message = MagicMock(topic="test/a/temperature", payload=b"1", qos=0)
+
+        with patch.object(bridge, "_process_point", side_effect=RuntimeError("boom")):
+            bridge._on_mqtt_message(None, None, message)
+
+        assert "Failed to process message: topic=test/a/temperature" in caplog.text
+
+
 class TestProcessPoint:
     """Tests for point processing."""
 
@@ -425,6 +492,21 @@ class TestProcessPoint:
         bridge._process_point(minimal_config.points[0], msg)
 
         assert "No fields to write" in caplog.text
+
+
+class TestHttpErrors:
+    """Tests for HTTP forwarding errors."""
+
+    def test_error_status_is_logged(self, full_config, mock_influxdb, mock_mqtt, caplog):
+        """Test the log shows the status of a failed HTTP request."""
+        response = requests.Response()
+        response.status_code = 503
+        bridge = Mqtt2InfluxDB(full_config)
+
+        with patch("mqtt2influxdb.mqtt2influxdb.requests.post", return_value=response):
+            bridge._forward_http(full_config.points[0], {"payload": 1})
+
+        assert "status 503" in caplog.text
 
 
 class TestBase64Decode:

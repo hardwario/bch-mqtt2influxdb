@@ -77,6 +77,12 @@ def full_config_dict():
 
 
 @pytest.fixture
+def full_config(full_config_dict):
+    """Full Config object with all options."""
+    return Config.model_validate(full_config_dict)
+
+
+@pytest.fixture
 def sample_mqtt_message():
     """Sample parsed MQTT message structure."""
     return {

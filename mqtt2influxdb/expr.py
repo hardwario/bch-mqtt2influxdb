@@ -14,12 +14,19 @@ class ExpressionError(ValueError):
 # Regex to match array bracket notation like [0], [1], etc.
 BRACKET_REGEX = re.compile(r"\[(\d+)\]")
 
+# Regex to match a JSONPath inside an expression, like $.payload.temp_c or $.topic[1]
+JSONPATH_REGEX = re.compile(r"\$(?:\.\w+|\[\d+\])+")
+
+# Swaps "." and "_", so an underscore in a field name is not taken for a separator.
+# The expression parser accepts both characters in variable names.
+SWAP_SEPARATORS = str.maketrans("._", "_.")
+
 
 def jsonpath_to_variable(path: str) -> str:
     """Convert JSONPath ($.) to valid expression variable (JSON__).
 
     Handles array bracket notation by converting [n] to _n_.
-    Example: $.topic[1] -> JSON__topic_1_
+    Example: $.topic[1] -> JSON__topic_1_, $.payload.temp_c -> JSON__payload_temp.c
 
     Args:
         path: JSONPath expression starting with $.
@@ -27,10 +34,10 @@ def jsonpath_to_variable(path: str) -> str:
     Returns:
         Valid expression variable name.
     """
-    # First convert brackets [n] to _n_ to avoid parser confusion
-    result = BRACKET_REGEX.sub(r"_\1_", path)
-    # Then do the standard replacements
-    return result.replace("$", "JSON_").replace(".", "_")
+    result = path.translate(SWAP_SEPARATORS)
+    # Convert brackets [n] to _n_ to avoid parser confusion
+    result = BRACKET_REGEX.sub(r"_\1_", result)
+    return result.replace("$", "JSON_")
 
 
 def variable_to_jsonpath(var) -> str:
@@ -46,8 +53,7 @@ def variable_to_jsonpath(var) -> str:
         JSONPath expression starting with $.
     """
     name = var.var if hasattr(var, "var") else str(var)
-    # First do standard replacements
-    result = name.replace("JSON_", "$").replace("_", ".")
+    result = name.replace("JSON_", "$", 1).translate(SWAP_SEPARATORS)
     # Then convert back _n_ patterns to [n] (now they are .n.)
     result = re.sub(r"\.(\d+)\.", r"[\1]", result)
     return result
@@ -68,6 +74,10 @@ def parse_expression(text: str) -> py_expression_eval.Expression:
     try:
         # Remove leading = sign
         text = text.lstrip("=").strip()
-        return py_expression_eval.Parser().parse(jsonpath_to_variable(text))
+        # Convert only the JSONPaths, to keep decimal numbers like 1.8 intact
+        text_with_variables = JSONPATH_REGEX.sub(
+            lambda match: jsonpath_to_variable(match.group()), text
+        )
+        return py_expression_eval.Parser().parse(text_with_variables)
     except Exception as e:
         raise ExpressionError(f"Invalid expression: {text}") from e

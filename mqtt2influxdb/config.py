@@ -24,6 +24,20 @@ CRONTAB_REGEX = re.compile(
     r"(?P<day_of_week>\*|[0-6](-[0-6])?|\*/\d+|\d+(,\d+)*)"
 )
 
+# Regex for one item of a schedule field: *, */5, 1-5, 1-5/2 or 8
+CRON_ITEM_REGEX = re.compile(
+    r"(?:\*|(?P<start>\d+)-(?P<end>\d+))(?:/(?P<step>\d+))?|(?P<single>\d+)"
+)
+
+# Name and allowed range of each schedule field
+CRON_FIELDS = (
+    ("minute", 0, 59),
+    ("hour", 0, 23),
+    ("day", 1, 31),
+    ("month", 1, 12),
+    ("day_of_week", 0, 6),
+)
+
 # Valid MQTT topic pattern (no empty segments, valid wildcards)
 MQTT_TOPIC_REGEX = re.compile(
     r"^(?:[^/#+]+|\+)(?:/(?:[^/#+]+|\+))*(?:/#)?$|"  # Normal topics with + and trailing #
@@ -43,6 +57,11 @@ class ConfigError(Exception):
     pass
 
 
+def _empty_to_none(value: Any) -> Any:
+    """Treat an empty optional value, such as ${VAR:}, as not set."""
+    return None if value == "" else value
+
+
 class MqttConfig(BaseModel):
     """MQTT broker configuration."""
 
@@ -55,6 +74,10 @@ class MqttConfig(BaseModel):
     cafile: Path | None = None
     certfile: Path | None = None
     keyfile: Path | None = None
+
+    _normalize_empty = field_validator(
+        "username", "password", "cafile", "certfile", "keyfile", mode="before"
+    )(_empty_to_none)
 
     @field_validator("cafile", "certfile", "keyfile", mode="after")
     @classmethod
@@ -71,11 +94,10 @@ class MqttConfig(BaseModel):
             raise ValueError("certfile requires keyfile to be set")
         if self.keyfile and not self.certfile:
             raise ValueError("keyfile requires certfile to be set")
-        # If using client certs, CA file should typically be set
         if self.certfile and not self.cafile:
-            logging.warning(
+            logging.info(
                 "certfile/keyfile set without cafile - "
-                "server certificate will not be verified"
+                "server certificate will be verified with the system CA certificates"
             )
         return self
 
@@ -102,6 +124,10 @@ class HttpConfig(BaseModel):
     action: str = Field(..., min_length=1)
     username: str | None = Field(default=None, min_length=1)
     password: str | None = Field(default=None, min_length=1)
+
+    _normalize_empty = field_validator("username", "password", mode="before")(
+        _empty_to_none
+    )
 
     @field_validator("action", mode="after")
     @classmethod
@@ -192,41 +218,32 @@ class PointConfig(BaseModel):
     def validate_schedule(cls, v: str | None) -> str | None:
         """Validate cron schedule syntax."""
         if v is not None:
-            if not CRONTAB_REGEX.match(v):
-                raise ValueError(f"Invalid cron format: {v}")
-            # Additional semantic validation
             parts = v.split()
-            if len(parts) == 5:
-                minute, hour, day, month, dow = parts
-                # Validate ranges make sense
-                cls._validate_cron_range(day, 1, 31, "day")
-                cls._validate_cron_range(month, 1, 12, "month")
-                cls._validate_cron_range(dow, 0, 6, "day_of_week")
+            if len(parts) != 5 or not CRONTAB_REGEX.match(v):
+                raise ValueError(f"Invalid cron format: {v}")
+            for value, (name, min_val, max_val) in zip(parts, CRON_FIELDS):
+                cls._validate_cron_field(value, min_val, max_val, name)
             logging.debug("Validated crontab entry: '%s'", v)
+            # pycron expects the fields to be separated by single spaces
+            v = " ".join(parts)
         return v
 
     @staticmethod
-    def _validate_cron_range(value: str, min_val: int, max_val: int, name: str) -> None:
-        """Validate individual cron field ranges."""
-        if value == "*" or value.startswith("*/"):
-            return
-        # Handle ranges like 1-15
-        if "-" in value and "," not in value:
-            try:
-                start, end = map(int, value.split("-"))
-                if start > end:
-                    raise ValueError(
-                        f"Invalid cron {name} range: {start}-{end} (start > end)"
-                    )
-                if start < min_val or end > max_val:
-                    raise ValueError(
-                        f"Invalid cron {name} range: {value} (must be {min_val}-{max_val})"
-                    )
-            except ValueError as e:
-                if "Invalid cron" in str(e):
-                    raise
-                # Not a simple range, skip validation
-                pass
+    def _validate_cron_field(value: str, min_val: int, max_val: int, name: str) -> None:
+        """Validate every item of a cron field, like 5, 1-15, */5 or 1,3-5."""
+        for item in value.split(","):
+            match = CRON_ITEM_REGEX.fullmatch(item)
+            if not match:
+                raise ValueError(f"Invalid cron {name}: {value}")
+            if match["step"] and int(match["step"]) == 0:
+                raise ValueError(f"Invalid cron {name} step: {value}")
+            numbers = [int(match[g]) for g in ("single", "start", "end") if match[g]]
+            if any(n < min_val or n > max_val for n in numbers):
+                raise ValueError(
+                    f"Invalid cron {name} range: {value} (must be {min_val}-{max_val})"
+                )
+            if numbers != sorted(numbers):
+                raise ValueError(f"Invalid cron {name} range: {value} (start > end)")
 
     @field_validator("measurement", mode="after")
     @classmethod
