@@ -111,7 +111,7 @@ mqtt:
   username: user           # Optional authentication
   password: pass
   cafile: /path/to/ca.crt  # Optional TLS
-  certfile: /path/to/cert
+  certfile: /path/to/cert  # Optional client certificate (enables TLS)
   keyfile: /path/to/key
 ```
 

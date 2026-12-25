@@ -235,6 +235,7 @@ class TestPointConfig:
             "30 14 * * *",  # 2:30 PM daily
             "0 0 1 * *",  # First day of month
             "0,30 * * * *",  # Every half hour
+            "0 9 * * 1,3-5",  # List with a range
         ]
         for schedule in valid_schedules:
             config = PointConfig(
@@ -255,6 +256,38 @@ class TestPointConfig:
                 fields={"value": "$.payload"},
             )
         assert "cron" in str(exc_info.value).lower()
+
+    @pytest.mark.parametrize(
+        "schedule",
+        [
+            "0 * * * * 2026",  # Too many fields
+            "*/0 * * * *",  # Zero step
+            "60 * * * *",
+            "0 24 * * *",
+            "0 0 1,32 * *",
+            "0 0 * * 7",
+            "0 0 * * 5-1",
+        ],
+    )
+    def test_unusable_schedule(self, schedule):
+        """Test schedules that would fail or never match are rejected."""
+        with pytest.raises(ValidationError, match="Invalid cron"):
+            PointConfig(
+                measurement="test",
+                topic="test",
+                schedule=schedule,
+                fields={"value": "$.payload"},
+            )
+
+    def test_schedule_whitespace_normalized(self):
+        """Test extra spaces, which pycron does not accept, are removed."""
+        config = PointConfig(
+            measurement="test",
+            topic="test",
+            schedule="0  9 * * 1-5 ",
+            fields={"value": "$.payload"},
+        )
+        assert config.schedule == "0 9 * * 1-5"
 
     def test_measurement_jsonpath(self):
         """Test measurement with JSONPath is validated."""
@@ -521,7 +554,7 @@ points:
         assert config.mqtt.host == "mqtt.example.com"
 
     def test_env_var_empty_default(self, monkeypatch):
-        """Test ${VAR:} uses empty string as default."""
+        """Test ${VAR:} leaves an optional value unset, as the README says."""
         monkeypatch.delenv("MQTT2INFLUXDB_MQTT_USERNAME", raising=False)
 
         yaml_content = """
@@ -541,9 +574,8 @@ points:
     fields:
       value: $.payload
 """
-        # Empty string should fail min_length=1 validation
-        with pytest.raises(ConfigError):
-            load_config(StringIO(yaml_content))
+        config = load_config(StringIO(yaml_content))
+        assert config.mqtt.username is None
 
     def test_env_var_missing_raises_error(self, monkeypatch):
         """Test missing required env var raises ConfigError."""

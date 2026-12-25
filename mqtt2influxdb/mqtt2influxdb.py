@@ -53,9 +53,11 @@ class Mqtt2InfluxDB:
                 config.mqtt.password,
             )
 
-        if config.mqtt.cafile:
+        self._tls = bool(config.mqtt.cafile or config.mqtt.certfile)
+        if self._tls:
+            # Without a CA file the client uses the system CA certificates
             self._mqtt.tls_set(
-                ca_certs=str(config.mqtt.cafile),
+                ca_certs=str(config.mqtt.cafile) if config.mqtt.cafile else None,
                 certfile=str(config.mqtt.certfile) if config.mqtt.certfile else None,
                 keyfile=str(config.mqtt.keyfile) if config.mqtt.keyfile else None,
             )
@@ -76,7 +78,7 @@ class Mqtt2InfluxDB:
             "Connecting to MQTT broker %s:%d (TLS: %s)",
             self._config.mqtt.host,
             self._config.mqtt.port,
-            bool(self._config.mqtt.cafile),
+            self._tls,
         )
 
         self._mqtt.connect(
@@ -158,7 +160,11 @@ class Mqtt2InfluxDB:
                 continue
 
             # Process and write point
-            self._process_point(point_config, msg)
+            try:
+                self._process_point(point_config, msg)
+            except Exception:
+                # An exception leaving this callback would stop the whole bridge
+                logging.exception("Failed to process message: topic=%s", message.topic)
 
     def _parse_message(self, message) -> dict | None:
         """Parse MQTT message into structured format.
@@ -179,8 +185,9 @@ class Mqtt2InfluxDB:
             else:
                 try:
                     payload = json.loads(payload_str)
-                except json.JSONDecodeError:
-                    # Keep payload as raw string if not valid JSON
+                except (ValueError, RecursionError):
+                    # Keep payload as raw string if not valid JSON, or if it has
+                    # a too long number or too deep nesting for the JSON parser
                     logging.debug(
                         "Payload is not JSON, using raw string: topic=%s",
                         message.topic,
@@ -371,7 +378,7 @@ class Mqtt2InfluxDB:
                     payload["timestamp"],
                     tz=timezone.utc,
                 )
-            except (TypeError, ValueError, OSError) as e:
+            except (TypeError, ValueError, OverflowError, OSError) as e:
                 logging.debug(
                     "Invalid timestamp in payload (%s), using current time",
                     e,
@@ -393,7 +400,7 @@ class Mqtt2InfluxDB:
                 return bool(value)
             elif type_name == "booltoint":
                 return int(bool(value))
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             logging.warning(
                 "Type conversion failed for %s to %s: %s", value, type_name, e
             )
@@ -446,7 +453,8 @@ class Mqtt2InfluxDB:
         except requests.HTTPError as e:
             logging.error(
                 "HTTP forward failed (status %d): %s",
-                e.response.status_code if e.response else 0,
+                # A Response with an error status is falsy
+                e.response.status_code if e.response is not None else 0,
                 http_config.destination,
             )
         except RequestException as e:
